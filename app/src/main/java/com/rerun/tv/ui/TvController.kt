@@ -84,6 +84,8 @@ private const val SUMMARY_CAPACITY = 64
 private const val SUMMARY_TIMEOUT_MS = 5_000L
 
 class TvController(private val app: RerunApp, val engine: TunerEngine) {
+    val isJellyfin: Boolean get() = app.settings.isJellyfin
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val channels: StateFlow<List<ChannelRow>> =
@@ -381,6 +383,7 @@ class TvController(private val app: RerunApp, val engine: TunerEngine) {
             engine.stop()
             engine.awaitRestartSave()
             engine.clear()
+            engine.awaitCleanup()
             app.sync.signOut()
             currentId = null
             previousId = null
@@ -617,6 +620,11 @@ class TvController(private val app: RerunApp, val engine: TunerEngine) {
 
     fun posterUrl(item: MediaItem?): String? {
         val thumb = item?.thumb ?: return null
+        if (app.settings.isJellyfin) {
+            val base = serverBase ?: return null
+            if (token == null) return null
+            return runCatching { com.rerun.tv.data.JellyfinApi.url(base, thumb) + "?MaxWidth=480&MaxHeight=720" }.getOrNull()
+        }
         if (!ServerUri.isLibraryPath(thumb) && !ServerUri.isAcceptable(thumb)) return null
         val base = serverBase ?: return null
         if (!ServerUri.isAcceptable(base) || token == null) return null
@@ -637,12 +645,16 @@ class TvController(private val app: RerunApp, val engine: TunerEngine) {
         val base = serverBase ?: return null
         val token = token ?: return null
         val path = "/library/metadata/${item.key}"
-        if (!ServerUri.isLibraryPath(path) || !ServerUri.isAcceptable(base)) return null
+        if (!app.settings.isJellyfin && (!ServerUri.isLibraryPath(path) || !ServerUri.isAcceptable(base))) return null
         val revision = app.schedule.guideRevision.value
         val cacheKey = "$base|$token|$revision|${item.key}"
         synchronized(summaries) { summaries[cacheKey] }?.let { return it }
         val text = try {
-            withContext(Dispatchers.IO) { fetchSummary(base, path, token) }
+            withContext(Dispatchers.IO) {
+                if (app.settings.isJellyfin) withTimeoutOrNull(SUMMARY_TIMEOUT_MS) {
+                    with(com.rerun.core.jellyfin.Jellyfin) { app.jellyfin.item(item.key).text("Overview") }
+                } else fetchSummary(base, path, token)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

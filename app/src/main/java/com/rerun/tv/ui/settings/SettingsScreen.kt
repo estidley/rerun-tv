@@ -46,6 +46,8 @@ import kotlinx.coroutines.CancellationException
 @Composable
 fun SettingsScreen(controller: TvController, app: RerunApp = RerunApp.instance) {
     val scope = rememberCoroutineScope()
+    val jellyfin = app.settings.isJellyfin
+    val service = if (jellyfin) "Jellyfin" else "Plex"
     val crt by controller.crtLevel.collectAsState()
     val fx by controller.effects.collectAsState()
     val theme by controller.colorTheme.collectAsState()
@@ -190,7 +192,7 @@ fun SettingsScreen(controller: TvController, app: RerunApp = RerunApp.instance) 
                 }, modifier = buttonFocus(5, 3))
             }
             BasicText(
-                "Text subtitles use a semi-transparent black background. Size and color apply to text rendered by Rerun, not image-based or Plex-burned subtitles.",
+                "Text subtitles use a semi-transparent black background. Size and color apply to text rendered by Rerun, not image-based or server-burned subtitles.",
                 style = Retro.Caption,
             )
             BasicText("LINEUP", style = Retro.GuideNumber)
@@ -199,7 +201,7 @@ fun SettingsScreen(controller: TvController, app: RerunApp = RerunApp.instance) 
                     modifier = buttonFocus(6, 0), sub = "Share a schedule code")
             }
             BasicText(
-                "Included Plex music libraries sync automatically, with a channel for each genre that meets the minimum programming setting. Deselect them in Manage libraries to remove stock music stations. Subtitles stay off until you turn them on.",
+                "Included $service music libraries sync automatically. Genres that meet the minimum programming setting get their own channel. Deselect music libraries in Manage libraries to remove stock music stations.",
                 style = Retro.Caption,
             )
             BasicText("MINIMUM PROGRAMMING", style = Retro.GuideNumber)
@@ -225,7 +227,7 @@ fun SettingsScreen(controller: TvController, app: RerunApp = RerunApp.instance) 
 
             BasicText("LIBRARY", style = Retro.GuideNumber)
             val shownLastSync = update.lastSyncMs ?: lastSync
-            BasicText("Plex server: $server" + if (shownLastSync > 0) "   ·   last synced ${clockTime(shownLastSync)}" else "", style = Retro.Body)
+            BasicText("$service server: $server" + if (shownLastSync > 0) "   ·   last synced ${clockTime(shownLastSync)}" else "", style = Retro.Body)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 TvButton("Manage libraries", { controller.go(Screen.Libraries) }, modifier = buttonFocus(8, 0), enabled = !lineupBusy)
                 TvButton("Re-sync now", {
@@ -260,7 +262,7 @@ fun SettingsScreen(controller: TvController, app: RerunApp = RerunApp.instance) 
                 TvButton("Audio language: ${languageName(audioLanguage)}", { controller.go(Screen.AudioLanguage) }, modifier = buttonFocus(10, 0))
                 TvButton("Current program audio tracks", { controller.go(Screen.AudioTracks) }, modifier = buttonFocus(10, 1))
                 TvButton("Normalize loudness", {
-                    scope.launch {
+                    if (jellyfin) localStatus = "Loudness normalization is currently available for Plex only." else scope.launch {
                         try {
                             controller.setNormalizeLoudness(!normalizeLoudness)
                         } catch (e: Exception) {
@@ -268,10 +270,11 @@ fun SettingsScreen(controller: TvController, app: RerunApp = RerunApp.instance) 
                             localStatus = "Couldn't change loudness normalization: ${e.message}"
                         }
                     }
-                }, modifier = buttonFocus(10, 2), selected = normalizeLoudness)
+                }, modifier = buttonFocus(10, 2), selected = normalizeLoudness && !jellyfin,
+                    sub = if (jellyfin) "Unavailable for Jellyfin" else null)
             }
             BasicText(
-                "Level programs and ads using Plex audio transcoding. Requires Plex Pass, a recent server, and " +
+                if (jellyfin) "Jellyfin loudness normalization is not available in Rerun yet. Programs, ads and music play at their original volume." else "Level programs and ads using Plex audio transcoding. Requires Plex Pass, a recent server, and " +
                     "Analyze audio tracks for loudness in Plex Server > Library for both libraries. " +
                     "Unavailable tracks, video conversion, Dolby Vision, and selected subtitles play at original volume. " +
                     "Does not normalize music stations.",
@@ -294,13 +297,13 @@ fun SettingsScreen(controller: TvController, app: RerunApp = RerunApp.instance) 
             }
             BasicText(
                 "Auto checks the display and HDR decoder. Choose Convert HDR to SDR for flashing or incorrect colors. " +
-                    "Enable HDR tone mapping in Plex Server > Transcoder (Plex Pass required). Conversion uses server resources; " +
+                    (if (jellyfin) "Enable HDR tone mapping in Jellyfin playback/transcoding settings. Conversion uses server resources; " else "Enable HDR tone mapping in Plex Server > Transcoder (Plex Pass required). Conversion uses server resources; ") +
                     "some Dolby Vision profiles need an SDR version.",
                 style = Retro.Caption,
             )
 
             BasicText("ABOUT", style = Retro.GuideNumber)
-            BasicText("Rerun ${com.rerun.tv.BuildConfig.VERSION_NAME} · plays your own Plex library like 90s cable. Nothing you watch is reported to Plex.", style = Retro.Caption)
+            BasicText("Rerun ${com.rerun.tv.BuildConfig.VERSION_NAME} · plays your own $service library like 90s cable. Your viewing history stays untouched.", style = Retro.Caption)
             BasicText("VT323 font © The VT323 Project Authors, SIL Open Font License 1.1.", style = Retro.Caption)
         }
     }

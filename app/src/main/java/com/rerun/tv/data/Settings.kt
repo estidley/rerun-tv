@@ -14,6 +14,8 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.util.UUID
 
+enum class MediaService(val label: String) { PLEX("Plex"), JELLYFIN("Jellyfin") }
+
 /**
  * App settings. Plex tokens live in encrypted preferences. If the keystore cannot
  * be used, tokens stay in memory for this process and are never written in plaintext.
@@ -25,6 +27,19 @@ class Settings(context: Context, private val dao: SettingDao) {
     private val memory = HashMap<String, String?>()
 
     @Volatile private var pinnedHost: String? = null
+    @Volatile private var pinnedBase: String? = null
+
+    /** Legacy installations with credentials are Plex; a signed-out install starts at the chooser. */
+    var mediaService: MediaService?
+        get() = device.getString("media_service", null)?.let { runCatching { MediaService.valueOf(it) }.getOrNull() }
+            ?: if (accountToken != null) MediaService.PLEX else null
+        set(value) { check(device.edit().apply { if (value == null) remove("media_service") else putString("media_service", value.name) }.commit()) { "Couldn't save the media service" } }
+    val isJellyfin: Boolean get() = mediaService == MediaService.JELLYFIN
+    val serviceLabel: String get() = mediaService?.label ?: "Plex"
+    var jellyfinUserId: String?
+        get() = secret("jellyfin_user_id")
+        set(value) = putSecret("jellyfin_user_id", value)
+    fun pinnedServerBase(): String? = pinnedBase
 
     init {
         retirePlaintextTokens(context)
@@ -147,15 +162,18 @@ class Settings(context: Context, private val dao: SettingDao) {
     suspend fun signOut() = withContext(Dispatchers.IO) {
         dao.clearConnection()
         secure?.let { store ->
-            check(store.edit().remove(ACCOUNT_TOKEN).remove(SERVER_TOKEN).commit()) { "Couldn't remove saved Plex credentials" }
+            check(store.edit().remove(ACCOUNT_TOKEN).remove(SERVER_TOKEN).remove("jellyfin_user_id").commit()) { "Couldn't remove saved credentials" }
         }
         memory.clear()
         pinnedHost = null
+        pinnedBase = null
+        mediaService = null
     }
 
     val isSignedIn: Boolean get() = accountToken != null
 
     private fun updatePin(base: String?) {
+        pinnedBase = base
         pinnedHost = base?.let { ServerUri.hostOf(it) }
     }
 

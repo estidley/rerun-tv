@@ -56,6 +56,7 @@ class TunerEngineTest {
     private lateinit var repo: ScheduleRepo
     private lateinit var settings: Settings
     private lateinit var api: PlexApi
+    private lateinit var jellyfin: com.rerun.tv.data.JellyfinApi
     private lateinit var listener: Player.Listener
     private val sources = mutableListOf<MediaSource>()
     private var wallTime: Long? = null
@@ -72,6 +73,7 @@ class TunerEngineTest {
         `when`(repo.sharedTiming(anyString(), anyLong())).thenReturn(false)
         settings = mock(Settings::class.java)
         api = mock(PlexApi::class.java)
+        jellyfin = mock(com.rerun.tv.data.JellyfinApi::class.java)
         `when`(player.trackSelectionParameters).thenReturn(TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT)
         `when`(player.currentTracks).thenReturn(Tracks.EMPTY)
         `when`(settings.serverBase()).thenReturn("http://127.0.0.1:32400")
@@ -90,11 +92,73 @@ class TunerEngineTest {
             RuntimeEnvironment.getApplication(), repo, settings, OkHttpClient(), api,
             clock = { wallTime ?: System.currentTimeMillis() },
             hdrSupported = { hdrSupported },
+            jellyfin = jellyfin,
         ) { player }
     }
 
     @After
     fun tearDown() = engine.release()
+
+    @Test
+    fun jellyfinTuningUsesSharedTimingAndClosesOnlyItsOwnServerSession() = runBlocking<Unit> {
+        val id = "22222222222222222222222222222222"
+        val item = PlexParse.movies(videoWithSubtitle("srt")).single().copy(key = "jf:$id")
+        prepare("east", item)
+        val now = System.currentTimeMillis()
+        wallTime = now
+        `when`(settings.isJellyfin).thenReturn(true)
+        `when`(settings.jellyfinUserId).thenReturn("33333333333333333333333333333333")
+        `when`(repo.entries(anyString(), anyLong(), anyLong())).thenReturn(listOf(ScheduleEntry("east", now - 60_000, now + 600_000, EntryKind.PROGRAM, item.key)))
+        `when`(jellyfin.item(item.key)).thenReturn(com.rerun.core.jellyfin.Jellyfin.objectOf("""{"MediaSources":[{"Id":"source1","MediaStreams":[{"Type":"Video","Codec":"h264"}]}]}"""))
+        `when`(jellyfin.playback(eq(item.key) ?: item.key, any(kotlinx.serialization.json.JsonObject::class.java) ?: kotlinx.serialization.json.JsonObject(emptyMap())))
+            .thenReturn(com.rerun.core.jellyfin.Jellyfin.objectOf("""{"PlaySessionId":"session-for-east","MediaSources":[{"Id":"source1","SupportsDirectPlay":true}]}"""))
+        clearInvocations(api)
+        engine.setVisible(false)
+        engine.tune("east")
+        await { sources.size == 1 }
+        verify(player).seekTo(60_000)
+        verifyNoInteractions(api)
+        engine.stop()
+        engine.awaitCleanup()
+        verify(jellyfin).stopEncoding("http://127.0.0.1:32400", "test-only-placeholder", "session-for-east")
+        assertEquals("east", engine.state.value.channel?.id)
+        verify(player, never()).setVolume(1f)
+    }
+
+    @Test
+    fun jellyfinStartOverSeeksTheHlsTimelineAndKeepsSubtitleOverridesOnRefresh() = runBlocking<Unit> {
+        val item = PlexParse.movies(videoWithSubtitle("srt")).single().copy(key = "jf:22222222222222222222222222222222")
+        prepare(Lineup.RESTART_ID, item)
+        val saved = RestartSession("saved", listOf(item.key), positionMs = 123_000, returnChannel = "east")
+        `when`(repo.restartSession()).thenReturn(saved)
+        `when`(settings.isJellyfin).thenReturn(true)
+        `when`(settings.jellyfinUserId).thenReturn("33333333333333333333333333333333")
+        val metadata = com.rerun.core.jellyfin.Jellyfin.objectOf("""{"MediaSources":[{"Id":"source1","MediaStreams":[{"Type":"Subtitle","Index":7,"Codec":"srt","Language":"eng"},{"Type":"Subtitle","Index":8,"Codec":"pgssub","Language":"jpn"}]}]}""")
+        `when`(jellyfin.item(item.key)).thenReturn(metadata)
+        val requests = mutableListOf<String>()
+        doAnswer { call ->
+            requests += call.getArgument<kotlinx.serialization.json.JsonObject>(1).getValue("SubtitleStreamIndex").toString()
+            com.rerun.core.jellyfin.Jellyfin.objectOf("""{"PlaySessionId":"fixture","MediaSources":[{"Id":"source1","TranscodingUrl":"/Videos/fixture/master.m3u8"}]}""")
+        }.`when`(jellyfin).playback(eq(item.key) ?: item.key,
+            any(kotlinx.serialization.json.JsonObject::class.java) ?: kotlinx.serialization.json.JsonObject(emptyMap()))
+
+        engine.tune(Lineup.RESTART_ID)
+        await { sources.size == 1 }
+        verify(player).seekTo(123_000)
+        assertEquals(listOf(7, 8), engine.state.value.subtitleTracks.map { it.id })
+        engine.selectSubtitleTrack(8, engine.state.value.tuneId)
+        await { sources.size == 2 }
+        assertEquals(8, engine.state.value.selectedSubtitleId)
+        assertFalse(engine.state.value.subtitleAutomatic)
+        engine.refreshSubtitles(engine.state.value.tuneId)
+        await { sources.size == 3 }
+        verify(jellyfin, times(2)).item(item.key)
+        assertEquals(listOf("-1", "8", "8"), requests)
+        assertEquals(8, engine.state.value.selectedSubtitleId)
+        `when`(player.currentPosition).thenReturn(150_000)
+        engine.pauseRestart()
+        verify(repo).saveRestartProgress("saved", 0, 150_000, true)
+    }
 
     @Test
     fun rolloverAfterClockRollbackRelocatesPlaybackAndKeepsMenusMuted() = runBlocking<Unit> {

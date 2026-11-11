@@ -30,6 +30,35 @@ class LibrarySettingsTest {
     fun tearDown() = db.close()
 
     @Test
+    fun activeServicePersistsAndSignOutReturnsToChooserWithoutResettingDisplayPreferences() = runBlocking {
+        assertNull(settings.mediaService)
+        settings.mediaService = MediaService.JELLYFIN
+        settings.accountToken = "test-only-placeholder"
+        settings.jellyfinUserId = "33333333333333333333333333333333"
+        settings.setServerBase("http://127.0.0.1:8096/jellyfin")
+        settings.setSelectedLibraries(setOf("jellyfin-library"))
+        settings.setCrtLevel("OFF")
+        assertEquals(MediaService.JELLYFIN, Settings(RuntimeEnvironment.getApplication(), db.settings()).mediaService)
+        settings.signOut()
+        assertNull(settings.mediaService)
+        assertNull(settings.accountToken)
+        assertNull(settings.serverToken)
+        assertNull(settings.jellyfinUserId)
+        assertNull(settings.serverBase())
+        assertNull(settings.selectedLibraries())
+        assertEquals("OFF", settings.crtLevel().first())
+        settings.mediaService = MediaService.PLEX
+        assertFalse(settings.isJellyfin)
+    }
+
+    @Test
+    fun existingCredentialsMigrateToPlexWithoutAnotherLogin() {
+        settings.accountToken = "test-only-legacy-plex"
+        assertEquals(MediaService.PLEX, settings.mediaService)
+        assertTrue(settings.isSignedIn)
+    }
+
+    @Test
     fun choicesPersistAndSameServerKeepsThem() = runBlocking {
         assertNull(settings.selectedLibraries())
         settings.setServerId("server-a")

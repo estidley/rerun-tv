@@ -38,6 +38,7 @@ class OnboardingScreenTest {
         `when`(app.settings).thenReturn(settings)
         `when`(app.sync).thenReturn(sync)
         `when`(app.plex).thenReturn(api)
+        `when`(settings.mediaService).thenReturn(com.rerun.tv.data.MediaService.PLEX)
         `when`(settings.accountToken).thenReturn("test-placeholder")
         val server = PlexServer("Server", "server", null, emptyList())
         `when`(api.servers("test-placeholder")).thenReturn(listOf(server))

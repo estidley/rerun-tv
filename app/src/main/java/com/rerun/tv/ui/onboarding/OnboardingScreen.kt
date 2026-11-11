@@ -41,10 +41,16 @@ private sealed interface Step {
 
 /** Link code → pick server → choose ad source → choose libraries → first sync → start watching. */
 @Composable
-fun OnboardingScreen(controller: TvController, app: RerunApp = RerunApp.instance) {
+fun PlexOnboardingScreen(controller: TvController, app: RerunApp = RerunApp.instance) {
     val scope = rememberCoroutineScope()
     var step by remember { mutableStateOf<Step>(Step.Starting) }
     var attempt by remember { mutableStateOf(0) }
+
+    suspend fun loadAds() {
+        val adLibraries = app.sync.adLibraries()
+        val saved = app.settings.adLibrary()
+        step = Step.Ads(adLibraries, saved?.takeIf { key -> adLibraries.any { it.key == key } })
+    }
 
     suspend fun chooseServer(server: PlexServer) {
         step = Step.Syncing("Connecting to ${server.name}", 0, 0)
@@ -54,13 +60,12 @@ fun OnboardingScreen(controller: TvController, app: RerunApp = RerunApp.instance
         app.settings.setServerName(server.name)
         app.settings.setServerId(server.clientId)
         app.settings.serverToken = server.accessToken ?: app.settings.accountToken
-        val adLibraries = app.sync.adLibraries()
-        val saved = app.settings.adLibrary()
-        step = Step.Ads(adLibraries, saved?.takeIf { key -> adLibraries.any { it.key == key } })
+        loadAds()
     }
 
     LaunchedEffect(attempt) {
         try {
+            if (app.settings.isJellyfin) { loadAds(); return@LaunchedEffect }
             if (app.settings.accountToken == null) {
                 val pin = app.plex.createPin()
                 step = Step.Code(pin.code)
@@ -83,7 +88,7 @@ fun OnboardingScreen(controller: TvController, app: RerunApp = RerunApp.instance
         }
     }
 
-    TvStage("Rerun only reads your library. Nothing you watch here is reported to Plex.") {
+    TvStage("Rerun only reads your library. Your viewing history stays untouched.") {
         when (val s = step) {
             Step.Starting -> BasicText("Contacting Plex…", style = Retro.Title)
             is Step.Code -> Column(
@@ -126,7 +131,7 @@ fun OnboardingScreen(controller: TvController, app: RerunApp = RerunApp.instance
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     BasicText("Choose an ad library, or disable ads", style = Retro.Title)
-                    BasicText("Use a Plex Other Videos or Movies library of commercial clips.", style = Retro.Caption)
+                    BasicText("Use a ${app.settings.serviceLabel} video library of commercial clips.", style = Retro.Caption)
                     BasicText("The ad catalog syncs before continuing. Clips play between programs without delaying the next show.", style = Retro.Caption)
                     TvButton(
                         "Disable ads", { step = s.copy(selected = null) },
@@ -171,6 +176,7 @@ fun OnboardingScreen(controller: TvController, app: RerunApp = RerunApp.instance
                         val type = when (library.type) {
                             "movie" -> "Movies"
                             "show" -> "TV shows"
+                            "mixed" -> "Movies, TV shows and music"
                             else -> "Music"
                         }
                         TvButton(

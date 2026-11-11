@@ -32,7 +32,7 @@ fun AudioTrackScreen(controller: TvController) {
     TvStage("BACK picture") {
         BasicText("AUDIO TRACKS", style = Retro.Title)
         BasicText(describe(state.item), style = Retro.Body)
-        BasicText("This choice applies to this airing only. Alternate tracks may require Plex audio conversion.", style = Retro.Caption)
+        BasicText("This choice applies to this airing only. Alternate tracks may require audio conversion on your server.", style = Retro.Caption)
         error?.let { BasicText(it, style = Retro.Caption) }
         TvButton("Use preferred language", { select(null) }, Modifier.focusRequester(first))
         if (state.audioTracks.isEmpty()) BasicText("No selectable audio tracks for this program.", style = Retro.Body)

@@ -36,8 +36,8 @@ fun SubtitleLanguageScreen(controller: TvController, audio: Boolean = false) {
     TvStage("BACK settings") {
         BasicText(if (audio) "AUDIO LANGUAGE" else "SUBTITLE LANGUAGE", style = Retro.Title)
         BasicText(
-            if (audio) "Automatic uses Plex's selected track. If a preferred language is unavailable, the default audio plays."
-            else "Automatic uses Plex's selected track. A chosen language stays off when unavailable.",
+            if (audio) "Automatic uses the server's default track. If a preferred language is unavailable, the default audio plays."
+            else "Automatic uses the server's default track. A chosen language stays off when unavailable.",
             style = Retro.Caption,
         )
         error?.let { BasicText(it, style = Retro.Caption) }

@@ -4,10 +4,11 @@ package com.rerun.core.plex
 object TokenRedaction {
     const val HEADER = "X-Plex-Token"
 
-    private val QUERY = Regex("""(?i)([?&])X-Plex-Token=[^&\s"'#]*""")
+    private val QUERY = Regex("""(?i)([?&])(?:X-Plex-Token|api_key|X-Emby-Token)=[^&\s"'#]*""")
 
     fun stripQuery(text: String): String {
-        if (!text.contains("plex-token", ignoreCase = true)) return text
+        if (!text.contains("plex-token", ignoreCase = true) && !text.contains("api_key", ignoreCase = true) &&
+            !text.contains("emby-token", ignoreCase = true)) return text
         val out = StringBuilder(text.length)
         var cursor = 0
         for (match in QUERY.findAll(text)) {

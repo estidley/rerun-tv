@@ -22,11 +22,12 @@ import kotlinx.coroutines.sync.withPermit
 
 data class SyncProgress(val stage: String, val done: Int, val total: Int, val finished: Boolean = false)
 
-/** Pulls movies, episodes, and tracks from included Plex libraries into Room, then rebuilds the dial. */
+/** Imports included libraries from the active service into Room, then rebuilds the dial. */
 class LibrarySync(
     private val api: PlexApi,
     private val settings: Settings,
     private val schedule: ScheduleRepo,
+    private val jellyfin: JellyfinApi = JellyfinApi(settings, plexHttpClient(settings)),
     private val sectionParallelism: Int = 2,
 ) {
     private val mutex = Mutex()
@@ -41,10 +42,10 @@ class LibrarySync(
 
     suspend fun libraries(): List<Section> {
         val adLibrary = settings.adLibrary()
-        return serverLibraries().filter { it.type in setOf("movie", "show", "artist") && it.key != adLibrary }
+        return serverLibraries().filter { it.type in setOf("movie", "show", "artist", "mixed") && it.key != adLibrary }
     }
 
-    suspend fun adLibraries(): List<Section> = serverLibraries().filter { it.type == "movie" }
+    suspend fun adLibraries(): List<Section> = serverLibraries().filter { it.type in setOf("movie", "mixed") }
 
     suspend fun adCount(): Int = withContext(Dispatchers.IO) { schedule.adCatalog().size }
 
@@ -54,6 +55,16 @@ class LibrarySync(
                 schedule.replaceAds(null, emptyList())
                 emit(SyncProgress("Ads disabled", 0, 0, finished = true))
             } else {
+                if (settings.isJellyfin) {
+                    val library = requireNotNull(adLibraries().firstOrNull { it.key == source }) {
+                        "Ad library is unavailable. Choose another library or Off."
+                    }
+                    val clips = jellyfin.catalog(listOf(library.copy(type = "movie")), false) { emit(it) }
+                        .filter { it.kind == com.rerun.core.model.MediaKind.MOVIE }.map(AdRow::of)
+                    schedule.replaceAds(source, clips)
+                    emit(SyncProgress("Ads synced", clips.size, clips.size, finished = true))
+                    return@withLock
+                }
                 val base = requireNotNull(settings.serverBase()) { "No Plex server chosen" }
                 val token = requireNotNull(settings.serverToken ?: settings.accountToken) { "Not signed in" }
                 require(adLibraries().any { it.key == source }) { "Ad library is unavailable. Choose another library or Off." }
@@ -72,6 +83,7 @@ class LibrarySync(
     }.flowOn(Dispatchers.IO)
 
     private suspend fun serverLibraries(): List<Section> {
+        if (settings.isJellyfin) return jellyfin.libraries()
         val base = requireNotNull(settings.serverBase()) { "No Plex server chosen" }
         val token = requireNotNull(settings.serverToken ?: settings.accountToken) { "Not signed in" }
         return PlexParse.sections(api.get(base, "/library/sections", token))
@@ -81,33 +93,21 @@ class LibrarySync(
         mutex.withLock {
             val syncStartedAt = SystemClock.elapsedRealtime()
             require(selectedLibraries == null || selectedLibraries.isNotEmpty()) { "Choose at least one library" }
-            val base = requireNotNull(settings.serverBase()) { "No Plex server chosen" }
-            val token = requireNotNull(settings.serverToken ?: settings.accountToken) { "Not signed in" }
-
             send(SyncProgress("Reading libraries", 0, 0))
             val selected = selectedLibraries ?: settings.selectedLibraries()
             val sections = libraries().filter { selected == null || it.key in selected }
             require(sections.isNotEmpty()) { "None of your selected libraries are available. Choose libraries in Settings." }
-            val items = coroutineScope {
-                val semaphore = Semaphore(sectionParallelism)
-                val progressMutex = Mutex()
-                sections.map { section ->
-                    async {
-                        semaphore.withPermit {
-                            readSection(base, token, section) { progress ->
-                                progressMutex.withLock { send(progress) }
-                            }
-                        }
-                    }
-                }.awaitAll().flatten()
+            val items = if (settings.isJellyfin) {
+                jellyfin.catalog(sections, music = true) { send(it) }
+            } else {
+                val base = requireNotNull(settings.serverBase()) { "No Plex server chosen" }
+                val token = requireNotNull(settings.serverToken ?: settings.accountToken) { "Not signed in" }
+                readPlexLibraries(base, token, sections) { send(it) }
             }
 
             send(SyncProgress("Saving", items.size, items.size))
             val saveStartedAt = SystemClock.elapsedRealtime()
-            schedule.refreshChannels(
-                items = items,
-                selectedLibraries = selectedLibraries,
-            )
+            schedule.refreshChannels(items = items, selectedLibraries = selectedLibraries)
             Log.d("RerunTiming", "sync_save elapsedMs=${SystemClock.elapsedRealtime() - saveStartedAt}")
             send(SyncProgress("Updating guide", 0, 0))
             val guideStartedAt = SystemClock.elapsedRealtime()
@@ -118,6 +118,25 @@ class LibrarySync(
             Log.i("RerunTiming", "sync_complete elapsedMs=${SystemClock.elapsedRealtime() - syncStartedAt} items=${items.size}")
         }
     }.flowOn(Dispatchers.IO)
+
+    private suspend fun readPlexLibraries(
+        base: String,
+        token: String,
+        sections: List<Section>,
+        progress: suspend (SyncProgress) -> Unit,
+    ): List<MediaItem> = coroutineScope {
+        val semaphore = Semaphore(sectionParallelism)
+        val progressMutex = Mutex()
+        sections.map { section ->
+            async {
+                semaphore.withPermit {
+                    readSection(base, token, section) { update ->
+                        progressMutex.withLock { progress(update) }
+                    }
+                }
+            }
+        }.awaitAll().flatten()
+    }
 
     private suspend fun readSection(
         base: String,

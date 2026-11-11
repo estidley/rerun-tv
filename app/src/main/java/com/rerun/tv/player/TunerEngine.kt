@@ -25,6 +25,7 @@ import com.rerun.core.model.MediaItem
 import com.rerun.core.model.MediaKind
 import com.rerun.core.plex.PlaybackPlan
 import com.rerun.core.plex.Playback
+import com.rerun.core.plex.PlexParse
 import com.rerun.core.plex.TranscodeFormat
 import com.rerun.core.plex.ServerUri
 import com.rerun.core.plex.selectSubtitle
@@ -61,6 +62,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 enum class Phase { TUNING, PLAYING, UP_NEXT, OFF_AIR, DIFFICULTIES }
@@ -102,6 +105,7 @@ class TunerEngine(
     private val api: PlexApi = PlexApi({ settings.clientId }, httpClient),
     private val clock: () -> Long = System::currentTimeMillis,
     private val hdrSupported: (VideoDetails) -> Boolean = { supportsHdr(context, it) },
+    private val jellyfin: com.rerun.tv.data.JellyfinApi = com.rerun.tv.data.JellyfinApi(settings, httpClient),
     playerFactory: (Context) -> ExoPlayer = { ExoPlayer.Builder(it).build() },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -151,6 +155,21 @@ class TunerEngine(
     private var timingTuneId = 0L
     private var timingStartedAt = 0L
     private val metadataCache = PlaybackMetadataCache()
+    private var jellyfinLease: (suspend () -> Unit)? = null
+    private val cleanupJobs = mutableListOf<Job>()
+
+    private fun releaseJellyfin() {
+        val close = jellyfinLease ?: return
+        jellyfinLease = null
+        cleanupJobs.removeAll { it.isCompleted }
+        cleanupJobs += scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                try { withTimeoutOrNull(5_000) { close() } } catch (_: Exception) { /* Best effort; never send history reports. */ }
+            }
+        }
+    }
+
+    suspend fun awaitCleanup() { cleanupJobs.toList().forEach { it.join() } }
 
     /** Called when the saved start-over queue finishes and the TV should go back. */
     var onReturned: ((String) -> Unit)? = null
@@ -179,9 +198,9 @@ class TunerEngine(
                         hdrFallback = true
                         tune(id)
                     } else difficulties(
-                        if (convertingHdr) HDR_HELP else if (normalizingAudio) NORMALIZATION_HELP
+                        if (convertingHdr) hdrHelp() else if (normalizingAudio) NORMALIZATION_HELP
                         else if (_state.value.item?.kind == MediaKind.TRACK)
-                            "Music playback failed ($diagnostic). Check the Plex server connection and audio transcoder."
+                            "Music playback failed ($diagnostic). Check the server connection and audio transcoder."
                         else "Playback failed. Retrying shortly.",
                     )
                 }
@@ -193,7 +212,7 @@ class TunerEngine(
                                 setOf(C.COLOR_TRANSFER_ST2084, C.COLOR_TRANSFER_HLG)
                         }
                     }) {
-                        difficulties("Plex returned HDR instead of SDR. $HDR_HELP")
+                        difficulties(if (settings.isJellyfin) "Jellyfin returned HDR instead of SDR. ${hdrHelp()}" else "Plex returned HDR instead of SDR. $HDR_HELP")
                         return
                     }
                     applySubtitles(tracks)
@@ -205,6 +224,7 @@ class TunerEngine(
                         markPlaying()
                     }
                     if (playbackState != Player.STATE_ENDED || _state.value.phase != Phase.PLAYING) return
+                    releaseJellyfin()
                     if (_state.value.channel?.id == Lineup.RESTART_ID) {
                         finishRestartEpisode()
                         return
@@ -338,6 +358,7 @@ class TunerEngine(
         saveRestart(paused = channelId != Lineup.RESTART_ID)
         restartPrepared = false
         tuneJob?.cancel()
+        releaseJellyfin()
         clearTimers()
         val previous = _state.value
         val sameChannel = previous.channel?.id == channelId
@@ -441,7 +462,8 @@ class TunerEngine(
                 val base = settings.serverBase()
                 val token = settings.serverToken ?: settings.accountToken
                 if (base == null || token == null) return@launch difficulties()
-                val metadata = if (item != null && item.kind != MediaKind.TRACK) {
+                val isJellyfin = settings.isJellyfin
+                val metadata = if (item != null && (isJellyfin || item.kind != MediaKind.TRACK)) {
                     val startedAt = android.os.SystemClock.elapsedRealtime()
                     playbackMetadata(base, token, item).also {
                         android.util.Log.d(
@@ -457,7 +479,7 @@ class TunerEngine(
                 currentHdr = details.range != DynamicRange.SDR
                 val supported = !currentHdr || mode != HdrMode.AUTO || hdrSupported(details)
                 convertingHdr = requiresSdr(details, mode, supported) || (currentHdr && hdrFallback)
-                val normalizationRequested = item?.kind != MediaKind.TRACK && settings.isOn(Settings.NORMALIZE_LOUDNESS)
+                val normalizationRequested = !isJellyfin && item?.kind != MediaKind.TRACK && settings.isOn(Settings.NORMALIZE_LOUDNESS)
                 val subtitleStreams = metadata?.subtitles.orEmpty()
                 val subtitle = when {
                     !effectiveSubtitlesOn() -> null
@@ -475,7 +497,10 @@ class TunerEngine(
                     subtitlesEnabled = effectiveSubtitlesOn(),
                     subtitleAutomatic = subtitleOverride?.let { it.trackId == null } ?: (subtitleLanguage == "auto"),
                     message = listOfNotNull(
-                        if (convertingHdr) "Converting HDR to SDR using Plex tone mapping." else null,
+                        if (convertingHdr) {
+                            if (isJellyfin) "Converting HDR to SDR using Jellyfin. Server tone mapping must be enabled."
+                            else "Converting HDR to SDR using Plex tone mapping."
+                        } else null,
                         if (normalizationRequested && !normalize)
                             if (audio?.canNormalizeLoudness != true)
                                 "Plex loudness normalization unavailable for this audio track. Enable audio loudness analysis in Plex (Plex Pass required)."
@@ -487,11 +512,20 @@ class TunerEngine(
                 embeddedSubtitleIndex = subtitleStreams.filter { it.key == null }.indexOfFirst { it.id == subtitle?.id }
                 subtitleAvailable = subtitle != null
                 // Whatever time loading took, add it back so we land exactly on schedule.
-                val lag = clock() - now
+                val requestedAt = clock()
                 val onRestart = channelId == Lineup.RESTART_ID
-                val offset = if (onRestart) requireNotNull(restartSession).positionMs
-                    else (ad?.let { now - it.startMs } ?: loc.offsetMs) + lag
-                when (val plan = planPlayback(
+                val offset = if (onRestart) requireNotNull(restartSession).positionMs else
+                    (ad?.let { now - it.startMs } ?: loc.offsetMs) + requestedAt - now
+                val plan = if (isJellyfin && item != null) {
+                    val prepared = prepareJellyfin(
+                        jellyfin, requireNotNull(settings.jellyfinUserId), base, item, offset,
+                        requireNotNull(metadata), audio, subtitle, convertingHdr, audioFallback,
+                    )
+                    prepared.playSession?.let { playSession ->
+                        jellyfinLease = { jellyfin.stopEncoding(base, token, playSession) }
+                    }
+                    prepared.plan
+                } else planPlayback(
                     item?.let { if (audio?.codec != null) it.copy(audioCodec = audio.codec) else it },
                     base, settings.clientId, "$session-$seq", offset, effectiveSubtitlesOn() && subtitleAvailable,
                     subtitleStreamId = subtitle?.id,
@@ -500,16 +534,21 @@ class TunerEngine(
                     audioStreamId = audio?.id?.takeIf { details.audio.size > 1 },
                     forceSdr = convertingHdr,
                     normalizeLoudness = normalize,
-                )) {
+                )
+                when (plan) {
                     is PlaybackPlan.Direct -> {
                         transcoded = false
                         applySubtitles(player.currentTracks)
                         val media = ExoItem.Builder().setUri(plan.url)
-                        if (subtitle?.key != null) {
-                            require(ServerUri.isLibraryPath(subtitle.key)) { "Invalid Plex subtitle path" }
+                        val subtitlePath = subtitle?.key
+                        if (subtitlePath != null) {
+                            val subtitleUrl = if (isJellyfin) com.rerun.tv.data.JellyfinApi.url(base, subtitlePath) else {
+                                require(ServerUri.isLibraryPath(subtitlePath)) { "Invalid Plex subtitle path" }
+                                base.trimEnd('/') + subtitlePath
+                            }
                             media.setSubtitleConfigurations(listOf(
-                                ExoItem.SubtitleConfiguration.Builder(Uri.parse(base.trimEnd('/') + subtitle.key))
-                                    .setId("plex-subtitle-${subtitle.id}")
+                                ExoItem.SubtitleConfiguration.Builder(Uri.parse(subtitleUrl))
+                                    .setId(subtitleConfigId(subtitle.id))
                                     .setMimeType(subtitle.mimeType)
                                     .setLanguage(subtitle.language)
                                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
@@ -519,7 +558,7 @@ class TunerEngine(
                         player.setMediaSource(DefaultMediaSourceFactory(http).createMediaSource(media.build()))
                         player.playWhenReady = !onRestart || !restartHeld
                         player.prepare()
-                        player.seekTo(if (onRestart) offset else plan.startMs + (clock() - now - lag))
+                        player.seekTo(if (onRestart) offset else plan.startMs + (clock() - requestedAt))
                         restartMediaOffsetMs = 0
                         restartPrepared = onRestart
                     }
@@ -537,7 +576,13 @@ class TunerEngine(
                         player.setMediaSource(source)
                         player.playWhenReady = !onRestart || !restartHeld
                         player.prepare()
-                        restartMediaOffsetMs = offset / 1000 * 1000
+                        if (isJellyfin && plan.format == TranscodeFormat.HLS) {
+                            // Jellyfin's HLS manifest covers the entire file. Select a segment by absolute time.
+                            player.seekTo(if (onRestart) offset else offset + (clock() - requestedAt))
+                            restartMediaOffsetMs = 0
+                        } else {
+                            restartMediaOffsetMs = offset / 1000 * 1000
+                        }
                         restartPrepared = onRestart
                     }
                     is PlaybackPlan.UpNext -> {
@@ -571,7 +616,8 @@ class TunerEngine(
             } catch (e: Exception) {
                 android.util.Log.e("TunerEngine", "Unable to prepare playback (${e.javaClass.simpleName})")
                 difficulties(
-                    if (convertingHdr) HDR_HELP else if (normalizingAudio) NORMALIZATION_HELP
+                    if (convertingHdr) hdrHelp() else if (normalizingAudio) NORMALIZATION_HELP
+                    else if (settings.isJellyfin) "Couldn't load Jellyfin playback. Check the server, sign-in and transcoding permissions."
                     else "Couldn't load playback. Check the Plex server connection.",
                 )
             }
@@ -582,9 +628,17 @@ class TunerEngine(
         if (channelId == Lineup.ADS_ID) repo.adItem(key) else repo.item(key)
 
     private suspend fun playbackMetadata(base: String, token: String, item: MediaItem): PlaybackMetadata {
-        val path = "/library/metadata/${item.key}"
-        require(ServerUri.isLibraryPath(path)) { "Invalid Plex metadata path" }
-        return metadataCache.get(base, token, repo.guideRevision.value, item.key) { api.get(base, path, token) }
+        return metadataCache.get(base, token, repo.guideRevision.value, item.key) {
+            if (settings.isJellyfin) {
+                val json = jellyfin.item(item.key)
+                withContext(Dispatchers.Default) { jellyfinPlaybackMetadata(item.key, json) }
+            } else {
+                val path = "/library/metadata/${item.key}"
+                require(ServerUri.isLibraryPath(path)) { "Invalid Plex metadata path" }
+                val json = api.get(base, path, token)
+                withContext(Dispatchers.Default) { PlaybackMetadata(PlexParse.videoDetails(json), PlexParse.subtitles(json)) }
+            }
+        }
     }
 
     private fun scheduleMetadataPrefetch() {
@@ -678,7 +732,7 @@ class TunerEngine(
             val subtitle = selectedSubtitle
             val selection = if (subtitle?.key != null) {
                 candidates.firstOrNull { (group, index) ->
-                    group.getTrackFormat(index).id == "plex-subtitle-${subtitle.id}"
+                    group.getTrackFormat(index).id == subtitleConfigId(subtitle.id)
                 }
             } else {
                 val matches = candidates.filter { (group, index) ->
@@ -699,10 +753,13 @@ class TunerEngine(
         player.trackSelectionParameters = builder.build()
     }
 
+    private fun subtitleConfigId(id: Int): String = if (settings.isJellyfin) "jellyfin-subtitle-$id" else "plex-subtitle-$id"
+
     private fun difficulties(message: String? = null) {
         saveRestart(paused = true)
         restartPrepared = false
         player.stop()
+        releaseJellyfin()
         _state.value = _state.value.copy(phase = Phase.DIFFICULTIES, message = message)
         val id = _state.value.channel?.id ?: return
         retry?.let(handler::removeCallbacks)
@@ -726,6 +783,7 @@ class TunerEngine(
         saveRestart(paused = true)
         restartPrepared = false
         tuneJob?.cancel()
+        releaseJellyfin()
         clearTimers()
         player.stop()
     }
@@ -753,6 +811,8 @@ class TunerEngine(
         scope.cancel()
         player.release()
     }
+
+    private fun hdrHelp(): String = if (settings.isJellyfin) "HDR conversion failed. Enable tone mapping in Jellyfin transcoding settings or use an SDR version. Dolby Vision support depends on the server and device." else HDR_HELP
 
     private companion object {
         const val RETRY_MS = 15_000L

@@ -73,7 +73,7 @@ fun ChannelManager(controller: TvController, app: RerunApp = RerunApp.instance) 
                 TvButton("${ch.number}   ${ch.name}", onClick = { controller.go(Screen.Editor(ch.id)) }, modifier = Modifier.fillMaxWidth(), enabled = true,
                     leading = { ChannelIcon(ch.id, ch.name, size = 40.dp) }, onLongClick = quickAction(ch),
                     sub = "${details(ch)} · minimum $required hours" +
-                        if (ch.def.kind == ChannelKind.MUSIC) "; include a Plex music library" else "")
+                        if (ch.def.kind == ChannelKind.MUSIC) ". Include a music library" else "")
             }
             update.error?.let { item { BasicText(it, style = Retro.Body.copy(color = Retro.Yellow)) } }
         }

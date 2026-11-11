@@ -1,7 +1,7 @@
 # Rerun architecture and behavior
 
-Current implementation reference, updated 2026-11-02. This replaces the original speculative design.
-Installation, features, remote controls, and Plex prerequisites live in [README](../../../README.md);
+Current implementation reference, updated 2026-11-11. This replaces the original speculative design.
+Installation, features, remote controls, and media server prerequisites live in [README](../../../README.md).
 contribution rules and validation commands live in [AGENTS.md](../../../AGENTS.md).
 
 ## Scope
@@ -10,12 +10,12 @@ Channel identities use stable IDs, independent of user-renamed display text. Gui
 
 The tracked `data/tmdb/rerun/tmdb-networks.json` provides network/company membership to builds without credentials. A gitignored local refresh takes precedence. Maintainers run `:tmdb:publishSnapshot` after refreshing to validate and publish only the public reference schema; `:tmdb:check` verifies the shared file and publisher behavior in CI. Tokens never enter either JSON or the APK.
 
-Rerun is a native Android/Fire TV player for a personal Plex library, not a virtual tuner server.
+Rerun is a native Android/Fire TV player for a personal Plex or Jellyfin library, not a virtual tuner server.
 The minimum Android API is 26; compile/target SDKs and dependency versions are defined by the build files.
 Basic playback does not itself require Plex Pass; optional Plex HDR tone mapping and loudness normalization do.
 There is no separate Rerun server and no watch-history reporting.
 
-Implemented sources are Plex movies, episodes, music tracks, and a separately selected ad library.
+Implemented sources are Plex or Jellyfin movies, episodes, music tracks, and a separately selected ad library. First setup selects one service. Sign-out cancels controller work, stops playback, awaits bounded cleanup of Rerun's Jellyfin encoding sessions, clears the active local catalog/schedule/credentials, and returns to the chooser; display preferences remain. Jellyfin imports normalize server UUIDs into `jf:` item keys and reuse the same channel/scheduler models. Its HTTP credentials are confined to the selected origin and base path, including redirects, artwork, subtitle files and HLS requests. Jellyfin playback uses explicit media-source/device-profile negotiation and never sends watched/progress reports. Text subtitles extract through the server; incompatible formats can burn into a transcode. Loudness normalization is Plex-only. See the [Jellyfin integration/test notes](../plans/2026-10-30-jellyfin.md) for live validation limits.
 HDHomeRun/live TV, general TMDb metadata enrichment, commercial content filtering, archive streaming, and idle timeout
 are not implemented. The local commercial helper downloads files and queues upscaling; it does not
 automatically split compilations or classify ads. Users must review their own ad content.

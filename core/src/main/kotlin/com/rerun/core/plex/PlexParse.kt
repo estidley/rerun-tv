@@ -29,8 +29,10 @@ data class SubtitleStream(
     val title: String? = null,
     val forced: Boolean = false,
     val hearingImpaired: Boolean = false,
+    val external: Boolean = key != null,
+    val playbackCodec: String? = codec,
 ) {
-    val mimeType: String? get() = when (codec?.lowercase()) {
+    val mimeType: String? get() = when (playbackCodec?.lowercase()) {
         "srt" -> "application/x-subrip"
         "ass", "ssa" -> "text/x-ssa"
         "vtt", "webvtt" -> "text/vtt"
@@ -62,7 +64,7 @@ object PlexParse {
         }.toMap()
     }
 
-    private fun languageCode(value: String): String? {
+    internal fun languageCode(value: String): String? {
         val raw = value.trim().takeIf { it.isNotEmpty() } ?: return null
         val normalized = raw.lowercase()
         if (normalized in setOf("und", "zxx", "unknown", "n/a", "none", "null")) return null

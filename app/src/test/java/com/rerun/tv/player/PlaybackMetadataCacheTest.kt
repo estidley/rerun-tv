@@ -1,5 +1,6 @@
 package com.rerun.tv.player
 
+import com.rerun.core.plex.VideoDetails
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -12,10 +13,10 @@ class PlaybackMetadataCacheTest {
     private var now = 0L
     private var requests = 0
     private val cache = PlaybackMetadataCache { now }
-    private val json = """{"MediaContainer":{"Metadata":[]}}"""
+    private fun metadata() = PlaybackMetadata(VideoDetails(), emptyList())
 
     private suspend fun get(key: String = "1", base: String = "server", token: String = "placeholder", revision: Long = 0) =
-        cache.get(base, token, revision, key) { requests++; json }
+        cache.get(base, token, revision, key) { requests++; metadata() }
 
     @Test
     fun retunesReuseParsedMetadataUntilExpiry() = runBlocking {
@@ -67,7 +68,7 @@ class PlaybackMetadataCacheTest {
     fun clearAndCancellationPreventInflightLoadsFromRepopulatingCache() = runBlocking {
         val finish = CompletableDeferred<Unit>()
         val pending = async {
-            cache.get("server", "placeholder", 0, "1") { finish.await(); json }
+            cache.get("server", "placeholder", 0, "1") { finish.await(); metadata() }
         }
         yield()
         cache.clear()
@@ -78,7 +79,7 @@ class PlaybackMetadataCacheTest {
 
         cache.clear()
         val cancelled = async {
-            cache.get("server", "placeholder", 0, "1") { CompletableDeferred<Unit>().await(); json }
+            cache.get("server", "placeholder", 0, "1") { CompletableDeferred<Unit>().await(); metadata() }
         }
         yield()
         cancelled.cancelAndJoin()

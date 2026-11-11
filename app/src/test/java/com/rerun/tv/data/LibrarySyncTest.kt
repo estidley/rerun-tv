@@ -74,6 +74,31 @@ class LibrarySyncTest {
     }
 
     @Test
+    fun includedJellyfinMusicSyncsWithoutASeparateToggle() = runBlocking<Unit> {
+        val user = "11111111111111111111111111111111"
+        val music = "22222222222222222222222222222222"
+        val track = "33333333333333333333333333333333"
+        JellyfinTestServer { request ->
+            JellyfinTestServer.Reply(when {
+                request.path.endsWith("/Views") -> """{"Items":[{"Id":"$music","Name":"Music","CollectionType":"music"}]}"""
+                "ParentId=$music" in request.path -> """{"Items":[{"Id":"$track","Type":"Audio","Name":"Song","Genres":["Rock"],"RunTimeTicks":18000000000}],"TotalRecordCount":1}"""
+                else -> """{"Items":[],"TotalRecordCount":0}"""
+            })
+        }.use { server ->
+            `when`(settings.isJellyfin).thenReturn(true)
+            `when`(settings.pinnedServerBase()).thenReturn(server.base)
+            `when`(settings.serverBase()).thenReturn(server.base)
+            `when`(settings.accountToken).thenReturn(token)
+            `when`(settings.jellyfinUserId).thenReturn(user)
+            clearInvocations(api)
+            sync.sync(setOf(music)).collect()
+            assertEquals(listOf("jf:$track"), db.items().all().map { it.key })
+            assertTrue(server.requests.any { "IncludeItemTypes=Audio,MusicAlbum,MusicArtist" in it.path })
+            verifyNoInteractions(api)
+        }
+    }
+
+    @Test
     fun adPickerListsVideoLibrariesAndChosenAdsStayOutOfRegularImports() = runBlocking<Unit> {
         `when`(settings.adLibrary()).thenReturn("5")
         assertEquals(listOf("1", "5"), sync.adLibraries().map { it.key })

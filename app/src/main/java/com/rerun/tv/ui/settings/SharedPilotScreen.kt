@@ -86,8 +86,8 @@ fun SharedPilotScreen(controller: TvController) {
             (update.error ?: localMessage ?: update.message)?.let { BasicText(it, style = Retro.Body) }
             BasicText(
                 "Stock video channels 100–199 only. Custom, music, edited rules/order and time-block channels are excluded. " +
-                    "Same code requires matching channel numbers, regular Plex content and rules. Compare channel fingerprints below; " +
-                "different Plex item/show IDs or durations can change the programs. This is not a content-sharing service.",
+                    "Same code requires matching channel numbers, regular server content and rules. Compare channel fingerprints below; " +
+                "different server item/show IDs or durations can change the programs. This is not a content-sharing service.",
                 style = Retro.Caption,
             )
             BasicText(
@@ -97,7 +97,7 @@ fun SharedPilotScreen(controller: TvController) {
                 style = Retro.Caption,
             )
             BasicText(
-                "Joining refreshes Plex first. Stale libraries refresh at most daily when a visible/tuned channel needs " +
+                "Joining refreshes the active service first. Stale libraries refresh at most daily when a visible/tuned channel needs " +
                     "more schedule. Playback uses the saved snapshot while refreshing; failures keep it and appear in Settings. " +
                     "Visible/tuned channels build 48 hours lazily. Existing programs and their break finish " +
                     "before the next safe UTC block; a waiting card can bridge the gap. QR and system sharing are not included.",

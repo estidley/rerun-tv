@@ -27,6 +27,7 @@ class RerunApp : Application(), SingletonImageLoader.Factory {
     lateinit var settings: Settings private set
     lateinit var http: OkHttpClient private set
     lateinit var plex: PlexApi private set
+    lateinit var jellyfin: com.rerun.tv.data.JellyfinApi private set
     lateinit var schedule: ScheduleRepo private set
     lateinit var sync: LibrarySync private set
     private lateinit var lineupRefresh: Deferred<Unit>
@@ -43,10 +44,10 @@ class RerunApp : Application(), SingletonImageLoader.Factory {
         runBlocking(Dispatchers.IO) { settings.serverBase() }
         http = plexHttpClient(settings)
         plex = PlexApi({ settings.clientId }, http)
+        jellyfin = com.rerun.tv.data.JellyfinApi(settings, http)
         schedule = ScheduleRepo(db, Scheduler(ZoneId.systemDefault()))
-        sync = LibrarySync(plex, settings, schedule)
+        sync = LibrarySync(plex, settings, schedule, jellyfin)
         // An update can rename stock channels and add extras from the library already saved.
-        // Music tracks are fetched for included Plex music libraries.
         lineupRefresh = appScope.async {
             if (db.items().count() > 0 || settings.adLibrary() != null) sync.refreshChannelsForAppVersion(appVersion())
         }

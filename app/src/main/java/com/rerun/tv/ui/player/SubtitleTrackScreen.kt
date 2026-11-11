@@ -25,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 fun SubtitleTrackScreen(controller: TvController) {
     val state by controller.engine.state.collectAsState()
     val preferredLanguage by controller.subtitleLanguage.collectAsState()
+    val service = if (controller.isJellyfin) "Jellyfin" else "Plex"
     val first = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { first.requestFocus() }
@@ -44,7 +45,7 @@ fun SubtitleTrackScreen(controller: TvController) {
         BasicText("SUBTITLES", style = Retro.Title)
         BasicText(describe(state.item), style = Retro.Body)
         BasicText(
-            "Off, Automatic and track choices apply to this airing only. Plex watch history and saved track selections are unchanged.",
+            "Off, Automatic and track choices apply to this airing only.",
             style = Retro.Caption,
         )
         error?.let { BasicText(it, style = Retro.Caption) }
@@ -59,10 +60,10 @@ fun SubtitleTrackScreen(controller: TvController) {
             "Automatic",
             { action { controller.engine.useAutomaticSubtitles(state.tuneId) } },
             selected = state.subtitlesEnabled && state.subtitleAutomatic,
-            sub = "Plex selected track, or the first available",
+            sub = "Server's default track, or the first available",
         )
         TvButton(
-            "Refresh from Plex",
+            "Refresh from $service",
             { action { controller.engine.refreshSubtitles(state.tuneId) } },
             sub = "Check for newly downloaded subtitles",
         )
@@ -94,8 +95,8 @@ internal fun subtitleTrackTitle(track: SubtitleStream): String {
 
 internal fun subtitleTrackDetails(track: SubtitleStream): String = listOfNotNull(
     track.codec?.uppercase() ?: "Unknown format",
-    if (track.key != null) "External" else "Embedded",
+    if (track.external) "External" else "Embedded",
     if (track.forced) "Forced" else null,
     if (track.hearingImpaired) "SDH / hearing impaired" else null,
-    if (track.selected) "Plex selected" else null,
+    if (track.selected) "Server default" else null,
 ).joinToString(" - ")

@@ -77,7 +77,11 @@ fun AdLibraryScreen(controller: TvController, app: RerunApp = RerunApp.instance)
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             BasicText("AD LIBRARY", style = Retro.Title)
-            BasicText("Choose a Plex Other Videos or Movies library containing your commercial clips.", style = Retro.Caption)
+            BasicText(
+                if (app.settings.isJellyfin) "Choose a Jellyfin video library containing your commercial clips."
+                else "Choose a Plex Other Videos or Movies library containing your commercial clips.",
+                style = Retro.Caption,
+            )
             BasicText("Selecting a library syncs its ad catalog. Clips fill breaks without delaying the next program.", style = Retro.Caption)
             BasicText("Buy Me Maybe plays your ads back-to-back whenever the catalog has clips.", style = Retro.Caption)
             BasicText("The chosen library is excluded from regular imports. Re-sync to remove previously imported clips.", style = Retro.Caption)
@@ -90,7 +94,11 @@ fun AdLibraryScreen(controller: TvController, app: RerunApp = RerunApp.instance)
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvButton("Off", { save(null) }, Modifier.width(640.dp).focusRequester(first), selected = selected == null, enabled = !busy)
-                    if (available.isEmpty()) BasicText("No video libraries found. Create an Other Videos library in Plex, then reopen this page.", style = Retro.Caption)
+                    if (available.isEmpty()) BasicText(
+                        if (app.settings.isJellyfin) "No video libraries found. Add a video library in Jellyfin, then reopen this page."
+                        else "No video libraries found. Create an Other Videos library in Plex, then reopen this page.",
+                        style = Retro.Caption,
+                    )
                     if (selected != null && available.none { it.key == selected }) {
                         BasicText("Saved ad library is unavailable. Choose another library or Off.", style = Retro.Caption)
                     }

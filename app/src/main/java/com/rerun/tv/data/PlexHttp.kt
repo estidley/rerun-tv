@@ -18,6 +18,13 @@ import java.util.concurrent.TimeUnit
 fun plexHttpClient(settings: Settings): OkHttpClient {
     val attach = Interceptor { chain ->
         val req = chain.request()
+        if (settings.isJellyfin) {
+            val b = req.newBuilder().removeHeader(TokenRedaction.HEADER)
+            if (JellyfinApi.trusted(settings.pinnedServerBase(), req.url) && req.header(JellyfinApi.TOKEN_HEADER) == null) {
+                settings.accountToken?.let { b.header(JellyfinApi.TOKEN_HEADER, it) }
+            }
+            return@Interceptor chain.proceed(b.build())
+        }
         if (req.header(TokenRedaction.HEADER) != null) return@Interceptor chain.proceed(req)
         val url = req.url
         if (!ServerUri.shouldAttachToken(url.scheme, url.host, settings.pinnedHost())) {
@@ -29,11 +36,27 @@ fun plexHttpClient(settings: Settings): OkHttpClient {
     val confine = Interceptor { chain ->
         val req = chain.request()
         val url = req.url
+        if (settings.isJellyfin) {
+            if (url.scheme == "http" && !ServerUri.allowsCleartext(url.host)) throw IOException("Remote Jellyfin servers require HTTPS")
+            val b = req.newBuilder().removeHeader(TokenRedaction.HEADER)
+                .url(TokenRedaction.stripQuery(url.toString()))
+            if (!JellyfinApi.trusted(settings.pinnedServerBase(), url)) {
+                b.removeHeader(JellyfinApi.TOKEN_HEADER).removeHeader("Authorization")
+            }
+            if (url.encodedPath.endsWith(".m3u8", true)) b.header("Accept-Encoding", "identity")
+            val response = chain.proceed(b.build())
+            if (!isPlaylist(response) || response.header("Content-Encoding")?.let { !it.equals("identity", true) } == true) return@Interceptor response
+            val body = response.body
+            val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+            return@Interceptor response.newBuilder().body(TokenRedaction.stripQuery(body.string()).toByteArray(charset).toResponseBody(body.contentType())).build()
+        }
+        // Never carry Jellyfin credentials after sign-out or on the Plex transport.
+        val safeReq = req.newBuilder().removeHeader(JellyfinApi.TOKEN_HEADER).removeHeader("Authorization").build()
         if (url.scheme.equals("http", ignoreCase = true) && !ServerUri.allowsCleartext(url.host)) {
             throw IOException("Cleartext to ${url.host} is blocked. Rerun only uses http for a Plex server on the local network.")
         }
         val trusted = ServerUri.mayCarryToken(url.scheme, url.host, settings.pinnedHost())
-        val b = req.newBuilder()
+        val b = safeReq.newBuilder()
         val tokenNames = url.queryParameterNames.filter { it.equals(TokenRedaction.HEADER, ignoreCase = true) }
         if (tokenNames.isNotEmpty()) {
             val builder = url.newBuilder()
