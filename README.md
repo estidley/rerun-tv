@@ -53,6 +53,13 @@ Download and open an APK with a file manager, or build and install it from a Win
 
 The first source build creates a private signing key and `keystore.properties`. Back up both files and keep them private; the same key is required for future updates.
 
+#### Samsung Smart TVs (Tizen, experimental)
+
+Samsung TVs run Tizen rather than Android. The `tizen/` folder holds a separate web port of Rerun (1920×1080 retro UI, scheduler, channel routing, CRT and static effects, Samsung remote support). It was built from an earlier version of the Android app and does not have every feature listed above.
+
+- **Native app over Wi-Fi:** on the TV, open **Apps**, press `12345` on the remote, turn **Developer Mode** on, enter your PC's IP address, and hold **Power** for 5 seconds to reboot. Then, with the Tizen Studio CLI installed, run `.\scripts\install-samsung.ps1 -TvIp 192.168.1.50`. Use `-PackageOnly` to build `build\tizen\Rerun.wgt` without installing.
+- **LAN mode (no Developer Mode or SDK):** run `.\scripts\serve-samsung.ps1 -Port 8090` on your PC and open the printed URL in the TV's **Internet** app.
+
 ### Set up Rerun after installing
 
 Setup runs on the device, except for the one-time account link. Make sure your Plex server is running and reachable before you begin.
