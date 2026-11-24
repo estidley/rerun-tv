@@ -8,7 +8,7 @@
     4. Reboot the TV (hold the Power button on the remote for 5 seconds).
 
   Usage:
-    .\scripts\install-samsung.ps1 -TvIp 10.95.76.xxx
+    .\scripts\install-samsung.ps1 -TvIp 192.168.1.50
 #>
 param(
     [Parameter(Mandatory = $false)][string]$TvIp,
